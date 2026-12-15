@@ -122,7 +122,7 @@ def start_logger():
 def read_wcs(wcs, scl=1):
     """Convert an astropy WCS to a Tractor-compatible ``ConstantFitsWcs``.
 
-    Copies the CRPIX, CRVAL, and CD/PC matrix from ``wcs`` into an
+    Copies the CRPIX, CRVAL, and pixel scale matrix from ``wcs`` into an
     ``astrometry.util.util.Tan`` object, optionally scaling the pixel
     coordinates by ``scl``, then wraps it as a ``ConstantFitsWcs``.
 
@@ -137,12 +137,9 @@ def read_wcs(wcs, scl=1):
     t = Tan()
     t.set_crpix(wcs.wcs.crpix[0] * scl, wcs.wcs.crpix[1] * scl)
     t.set_crval(wcs.wcs.crval[0], wcs.wcs.crval[1])
-    # Try PC matrix first, fall back to CD matrix if not available
-    try:
-        cd = wcs.wcs.pc / scl
-    except AttributeError:
-        cd = wcs.wcs.cd / scl
-    # Assumes images have no rotation (off-diagonal terms are zero)
+    # CDELT x PC, or CD (deg / pix). wcs.wcs.pc alone drops CDELT: 1 deg / pix for
+    # any header that keeps its pixel scale there.
+    cd = wcs.pixel_scale_matrix / scl
     t.set_cd(cd[0,0], cd[0,1], cd[1,0], cd[1,1])
     t.set_imagesize(wcs.array_shape[0] * scl, wcs.array_shape[1] * scl)
     wcs = ConstantFitsWcs(t)
