@@ -194,7 +194,7 @@ cd docs && make html
 
 ## Version history
 
-- **v2.x (current, `master`)** — parallel group processing, lazy brick loading, variable PSF support, improved memory management
+- **v2.x (current, `main`)** — parallel group processing, lazy brick loading, variable PSF support, improved memory management
 - **v1.x (`TheFarmer_v1`)** — code as described in Weaver et al. 2023; kept for reproducibility
 
 ---

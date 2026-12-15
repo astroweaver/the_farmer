@@ -281,7 +281,7 @@ If your work uses COSMOS2020 photometry, also cite `Weaver et al. 2022 <https://
 
 **Q: The GitHub repository has a "TheFarmer_v1" branch. Which version should I use?**
 
-Use the ``master`` branch (this version, v2.x). Version 1 corresponds to the code described in the Weaver et al. 2023 paper and is kept for reproducibility only. Version 2 includes significant performance improvements, better memory management, parallel processing, and expanded model support.
+Use the ``main`` branch (this version, v2.x). Version 1 corresponds to the code described in the Weaver et al. 2023 paper and is kept for reproducibility only. Version 2 includes significant performance improvements, better memory management, parallel processing, and expanded model support.
 
 ----
 
