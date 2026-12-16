@@ -250,11 +250,12 @@
         },
         "fsspec": {
             "hashes": [
-                "sha256:58d7122eb8a1a46f7f13453187bfea4972d66bf01618d37366521b1998034cee",
-                "sha256:f579960a56e6d8038a9efc8f9c77279ec12e6299aa86b0769a7e9c46b94527c2"
+                "sha256:02e0b71817df9b2169dc30a16832045764def1191b43dcff5bb85bdee212d2a1",
+                "sha256:f5bac145310fe30e16e1471bd6840b2d990d609e872251d7e674241822abf01a"
             ],
-            "markers": "python_version >= '3.8'",
-            "version": "==2024.6.0"
+            "index": "pypi",
+            "markers": "python_version >= '3.10'",
+            "version": "==2026.6.0"
         },
         "h5py": {
             "hashes": [
