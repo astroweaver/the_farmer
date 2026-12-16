@@ -1,6 +1,6 @@
 from collections import OrderedDict
 import config as conf
-from .image import BaseImage, MASK_FLAG_COLUMN, FIT_OK
+from .image import BaseImage, MASK_FLAG_COLUMN, FIT_OK, same_detections
 from .utils import load_brick_position, read_detection_wcs, dilate_and_group, clean_catalog, build_regions, run_group
 from .utils import describe_position_step
 from .tiling import edges_in, brick_row_col
@@ -871,7 +871,18 @@ class Brick(BaseImage):
                 skipped and ``self.is_empty`` is True.
         """
         # detection
+        previous = self.catalogs.get(band, {}).get(imgtype)
         self.extract(band=band, imgtype=imgtype)
+
+        # Models and fit_status are keyed by source id, and a different detection gives
+        # the ids to different sources.
+        if len(self.model_catalog) and not same_detections(previous, self.catalogs[band][imgtype]):
+            self.logger.warning(f'The detections have changed: discarding the '
+                                f'{len(self.model_catalog)} models of the previous ones.')
+            self.model_catalog = OrderedDict()
+            self.model_tracker = OrderedDict()
+            self.model_tracker_groups = OrderedDict()
+            self.fit_status = {}
 
         if getattr(self, 'is_empty', False):
             self.group_ids[band][imgtype] = np.array([], dtype=int)
@@ -880,8 +891,8 @@ class Brick(BaseImage):
         # # grouping
         self.identify_groups(band=band, imgtype=imgtype)
 
-        # transfer maps
-        self.transfer_maps()
+        # transfer maps, replacing any made from an earlier detection
+        self.transfer_maps(overwrite=True)
 
         if conf.PLOT > 1:
             self.plot_image(imgtype='science')
@@ -948,7 +959,8 @@ class Brick(BaseImage):
             self.logger.warning(f'Brick {self.brick_id} has no groups to process.')
             return
 
-        self.fit_status = getattr(self, 'fit_status', {})
+        # HDF5 returns the ids as strings
+        self.fit_status = {int(k): int(v) for k, v in getattr(self, 'fit_status', {}).items()}
 
         # Serial processing: use generator to spawn groups one at a time
         if (conf.NCPUS == 0) | (len(group_ids) == 1):
@@ -963,7 +975,7 @@ class Brick(BaseImage):
                 was_rejected = getattr(group, 'rejected', False)
                 result = run_group(group, mode=mode)
                 self.absorb(result)
-                self._record_fit_status(result, was_rejected, imgtype=imgtype)
+                self._record_fit_status(result, was_rejected, imgtype=imgtype, mode=mode)
         else:
             # Parallel processing: use generator with imap to spawn groups in small chunks
             # This avoids both: (1) materializing all groups at once, and (2) copying brick to workers
@@ -1009,7 +1021,7 @@ class Brick(BaseImage):
                     size_limit = (conf.GROUP_SIZE_LIMIT if group_size_limit is None
                                   else group_size_limit)
                     was_rejected = n_in_group > size_limit or n_in_group == 0
-                    self._record_fit_status(result, was_rejected, imgtype=imgtype)
+                    self._record_fit_status(result, was_rejected, imgtype=imgtype, mode=mode)
                 pbar.close()
 
             self.logger.info('All results absorbed.')
@@ -1040,16 +1052,24 @@ class Brick(BaseImage):
             self.logger.info(summary)
 
 
-    def _record_fit_status(self, result, was_rejected, imgtype='science'):
-        """Record, per source, whether its group produced a model.
+    def _record_fit_status(self, result, was_rejected, imgtype='science', mode='all'):
+        """Record, per source, whether its group was fitted.
+
+        If a modelling run fails, a model from an earlier run is dropped too, so that
+        photometry cannot use it. If only the photometry fails, the model is kept and
+        the photometry can be run again.
 
         Args:
             result: The ``(group_id, model_catalog, model_tracker)`` tuple from
                 :func:`~farmer.utils.run_group`.
             was_rejected: True if ``spawn_group`` rejected the group outright.
             imgtype: Image type key for the detection catalog lookup.
+            mode: The :func:`~farmer.utils.run_group` mode. ``'pass'`` fits nothing,
+                so it records nothing.
         """
         from .image import FIT_OK, FIT_GROUP_REJECTED, FIT_FAILED
+        if mode == 'pass':
+            return
         group_id, model_catalog, __ = result
         try:
             catalog = self.catalogs[self.catalog_band][imgtype]
@@ -1061,6 +1081,8 @@ class Brick(BaseImage):
                 self.fit_status[int(sid)] = FIT_OK
             else:
                 self.fit_status[int(sid)] = FIT_GROUP_REJECTED if was_rejected else FIT_FAILED
+                if mode in ('model', 'all'):
+                    self.model_catalog.pop(int(sid), None)
 
 
     def absorb(self, group):

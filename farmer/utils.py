@@ -734,7 +734,7 @@ def validate_psfmodel(band, return_psftype=False):
     try:
         psfgrid = Table.read(psfmodel_path)
         ra_try = ('ra', 'RA', 'ra_deg')
-        dec_try = ('dec', 'DEC', 'dec_try')
+        dec_try = ('dec', 'DEC', 'dec_deg')
 
         if np.any([ra in psfgrid.colnames for ra in ra_try]) & np.any([dec in psfgrid.colnames for dec in dec_try]):
             ra_matches = [ra for ra in ra_try if ra in psfgrid.colnames]
@@ -1391,6 +1391,10 @@ def parallel_process(fine_pixel_data, coarse_wcs, fine_wcs, n_processes=1):
     
     return sorted_combined_results
 
+# Dictionaries keyed by source or group id, which must lose ids on disk when they do in memory
+HDF5_PRUNED_DICTS = ('model_catalog', 'fit_status', 'segmap', 'groupmap')
+
+
 def recursively_save_dict_contents_to_group(h5file, dic, path='/'):
     """Recursively save dictionary to HDF5 group.
     
@@ -1463,6 +1467,10 @@ def recursively_save_dict_contents_to_group(h5file, dic, path='/'):
             else:
                 # Try creating new dataset, update if exists, convert to bytes as last resort
                 try:
+                    existing = h5file[path].get(key)
+                    if isinstance(existing, h5py.Dataset) and existing.shape != item.shape:
+                        # e.g. the segments and group ids of a brick detected again
+                        del h5file[path][key]
                     try:
                         h5file[path].create_dataset(key, data=item)
                     except (ValueError, RuntimeError):
@@ -1479,6 +1487,13 @@ def recursively_save_dict_contents_to_group(h5file, dic, path='/'):
         
         # 2. Dictionaries (also very common)
         elif isinstance(item, dict):
+            if key in HDF5_PRUNED_DICTS and isinstance(h5file[path].get(key), h5py.Group):
+                # Keyed by source or group id. An update only adds and overwrites, so
+                # ids dropped since the last write would come back on reload.
+                stored, current = h5file[path][key], {str(k) for k in item}
+                for container in (stored, stored.attrs):
+                    for old in [k for k in container if k not in current]:
+                        del container[old]
             if len(item) == 0:
                 try:
                     h5file[path][key]
@@ -2722,11 +2737,13 @@ def _run_group_inline(group, mode='all'):
 
     Returns:
         tuple: ``(group_id, model_catalog, model_tracker)`` shallow copies.
+            ``model_catalog`` is empty if the group was rejected or its fit failed.
     """
     import time
 
     tstart = time.time()
 
+    status = False
     if not group.rejected:
         if mode == 'all':
             status = group.determine_models()
@@ -2740,7 +2757,7 @@ def _run_group_inline(group, mode='all'):
             status = group.force_models()
 
         elif mode == 'pass':
-            status = False
+            status = True       # nothing to fit, so nothing can fail
 
     # Record group processing time in model_tracker for all sources
     elapsed = time.time() - tstart
@@ -2754,12 +2771,16 @@ def _run_group_inline(group, mode='all'):
                 group.model_tracker[source_id][final_stage]['group_time'] = elapsed
 
     # Log completion
-    if not group.rejected:
+    if status:
         group.logger.info(f'Group #{group.group_id} processing completed ({elapsed:.2f}s)')
+        model_catalog = group.model_catalog.copy()
     else:
         group.logger.warning(f'Group #{group.group_id} was rejected/failed ({elapsed:.2f}s)')
+        # A fit that stops part way leaves placeholders and starting values in the
+        # group's catalog. Returned, they would be recorded as a successful fit.
+        model_catalog = OrderedDict()
 
-    output = group.group_id, group.model_catalog.copy(), group.model_tracker.copy()
+    output = group.group_id, model_catalog, group.model_tracker.copy()
     del group
     return output
 
@@ -2805,6 +2826,7 @@ def run_group(group, mode='all'):
 
     Returns:
         tuple: ``(group_id, model_catalog, model_tracker)`` shallow copies.
+            ``model_catalog`` is empty if the group was rejected, failed or timed out.
 
     Raises:
         RuntimeError: If the worker process fails or times out and
@@ -2846,17 +2868,13 @@ def run_group(group, mode='all'):
             pass
 
         group_id = getattr(group, 'group_id', None)
-        model_catalog = getattr(group, 'model_catalog', {})
         model_tracker = getattr(group, 'model_tracker', {})
-        try:
-            model_catalog = model_catalog.copy()
-        except Exception:
-            model_catalog = {}
         try:
             model_tracker = model_tracker.copy()
         except Exception:
             model_tracker = {}
-        return group_id, model_catalog, model_tracker
+        # No models: whatever the group holds predates this fit or is half finished.
+        return group_id, OrderedDict(), model_tracker
 
     if timeout is None:
         try:

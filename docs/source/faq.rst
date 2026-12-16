@@ -132,9 +132,11 @@ Only one thing removes a detected source from a brick's catalog: its centroid is
 Every other source keeps its row, and ``fit_status`` says what happened to it:
 
 - ``1`` — its group was rejected before fitting, usually for having more than ``GROUP_SIZE_LIMIT`` sources.
-- ``2`` — the modelling failed, or reached ``GROUP_TIMEOUT``. The log has the reason.
+- ``2`` — the modelling or the forced photometry failed, or reached ``GROUP_TIMEOUT``. The log has the reason. If only the photometry failed, the model is kept, and you can run :func:`farmer.photometer` again.
 - ``3`` — it was never attempted, for example because you only ran some groups.
 - ``4`` — it is on a masked pixel and ``APPLY_DETECTION_MASK`` is set.
+
+Version 2.1.0-sdev and earlier could give ``0`` to a source whose fit had failed. If you rely on ``fit_status`` from such a catalog, check the log for failed groups.
 
 Sources with negative fluxes are kept in the catalog, but are left out of the model images unless ``RESIDUAL_SHOW_NEGATIVE = True``.
 

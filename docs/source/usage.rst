@@ -76,6 +76,8 @@ Detection runs on a single dedicated image (usually a high-resolution chi-mean o
    # Equivalent top-level call (loads brick from disk first)
    farmer.detect_sources(brick_ids=1, write=True)
 
+If you detect again in a brick that already has models and the sources change, the old models are discarded, because the source IDs no longer match. Run the modelling again.
+
 After detection, ``brick.catalogs['detection']['science']`` contains an ``astropy.Table`` with columns ``id``, ``ra``, ``dec``, ``x``, ``y``, ``group_id``, ``group_pop``, and standard SEP photometric columns (``a``, ``b``, ``theta``, ``flux``, ``peak``, ``npix``, etc.).
 
 Group population and size limits
@@ -267,7 +269,9 @@ Key catalog columns
    * - ``fit_status``
      - Whether the source was fitted: 0 = fitted, 1 = group rejected before fitting
        (for example, larger than ``GROUP_SIZE_LIMIT``), 2 = fit failed, 3 = never
-       attempted, 4 = masked (see :ref:`masked-sources`). Only 0 has usable photometry.
+       attempted, 4 = masked (see :ref:`masked-sources`). Only 0 has usable photometry: if
+       only the forced photometry failed, the row still shows the values of the last
+       successful run, such as the modelling fluxes.
    * - ``name``
      - Model type: ``PointSource``, ``SimpleGalaxy``, ``ExpGalaxy``, ``DevGalaxy`` or
        ``FixedCompositeGalaxy``
@@ -293,9 +297,9 @@ Key catalog columns
    * - ``pa``
      - Position angle of the major axis, degrees East of North, in [0, 180)
    * - ``theta``
-     - Avoid; use ``pa``. For ``ExpGalaxy`` and ``DevGalaxy`` this is the fitted angle in
-       degrees East of North, but for every other source it is still the detection value
-       from SEP, in radians from the image x axis.
+     - Detection-stage angle from SEP, in radians from the image x axis. For the fitted
+       angle use ``pa``. Version 2.1.0-sdev and earlier overwrote it with the fitted angle in
+       degrees for ``ExpGalaxy`` and ``DevGalaxy`` only, so do not use it from those catalogs.
    * - ``fracdev``
      - de Vaucouleurs fraction of a ``FixedCompositeGalaxy``
    * - ``total_chisq``, ``total_rchisq``, ``total_ndof``

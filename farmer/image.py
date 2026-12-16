@@ -225,6 +225,11 @@ PRIOR_COLUMNS = {
 }
 MORPHOLOGY_COLUMNS = tuple(name for names in PRIOR_COLUMNS.values() for name in names)
 
+# The primary catalog's plain 'theta' is SEP's detection angle, in radians from the
+# image x axis; stage_models reads it back to start each shape. The fitted angle is in
+# degrees East of North and is written as 'pa', so it must not overwrite this one.
+DETECTION_ANGLE_COLUMNS = ('theta', 'theta_err')
+
 # The modelling-stage summary the primary catalog carries, under a 'model_' prefix:
 # the centroid the morphology was solved at, the fluxes it was solved with, and enough
 # goodness-of-fit to weigh the chosen model against a point source. The full solution,
@@ -335,6 +340,40 @@ def _assign_catalog_value(catalog, name, value, irow):
 
     catalog[name][irow] = value
     return value
+
+
+def same_detections(catalog, other):
+    """True if two catalogs list the same detected sources, in the same order.
+
+    Compares the SEP centroids, which nothing after detection changes.
+
+    Args:
+        catalog: Detection or photometry catalog, or ``None``.
+        other: The catalog to compare with, or ``None``.
+
+    Returns:
+        bool: ``False`` if either is ``None`` or they differ. ``True`` if there are
+            no centroids to compare.
+    """
+    if catalog is None or other is None:
+        return False
+    if len(catalog) != len(other):
+        return False
+    return all(np.array_equal(np.asarray(catalog[name]), np.asarray(other[name]))
+               for name in ('x', 'y')
+               if name in catalog.colnames and name in other.colnames)
+
+
+def _row_has_model(catalog, irow):
+    """True if a catalog row already names a fitted model."""
+    if 'name' not in catalog.colnames:
+        return False
+    name = catalog['name'][irow]
+    if np.ma.is_masked(name):
+        return False
+    if isinstance(name, bytes):
+        name = name.decode()
+    return str(name).strip() != ''
 
 
 def _is_unset(value):
@@ -1133,6 +1172,7 @@ class BaseImage():
 
         self.logger.info(f'Detection found {len(catalog)} sources. ({time.time()-tstart:2.2}s)')
         catalog = Table(catalog)
+        catalog['theta'].unit = u.rad       # from the image x axis, counter-clockwise
 
         # Flag masked sources; do NOT delete them. They used to be culled here by
         # clean_catalog, which dropped the rows AND zeroed their segments before ids
@@ -2039,9 +2079,8 @@ class BaseImage():
                 ``None``, uses ``self.bands``.
 
         Returns:
-            bool or None: ``False`` if there are no existing models, all
-                images failed to stage, or ``optimize`` fails; ``None`` on
-                success.
+            bool: ``False`` if there are no existing models, all images failed
+                to stage, or ``optimize`` fails; ``True`` on success.
         """
         if bands is None: bands = self.bands
         tstart = time.time()
@@ -2161,6 +2200,7 @@ class BaseImage():
                 self.plot_summary(bands=bands, source_id='group', tag='PHOT')
 
         self.logger.info(f'Photometry completed ({time.time()-tstart:2.2f}s)')
+        return True
 
 
     def determine_models(self, bands=conf.MODEL_BANDS):
@@ -4024,7 +4064,7 @@ class BaseImage():
 
         if overwrite:
             for band in bands:
-                if band == catalog_band: continue
+                if band == catalog_band or band not in self.data: continue
                 if 'groupmap' in self.data[band]:
                     del self.data[band]['groupmap']
                 if 'segmap' in self.data[band]:
@@ -4588,6 +4628,11 @@ class BaseImage():
             else:
                 # open files and add to them
                 catalog = Table.read(path)
+                detected = self.get_catalog(catalog_band, catalog_imgtype)
+                if not same_detections(catalog, detected):
+                    self.logger.warning(f'{filename} lists different detections. '
+                                        f'I will replace it rather than update it.')
+                    catalog = detected
         else:
             # make new files from SEP base
             # NOTE What if there are new things in this run? i.e. residual sources?
@@ -4605,9 +4650,10 @@ class BaseImage():
                                             '3=never attempted, 4=detection-masked')
             status_col[:] = FIT_NEVER_ATTEMPTED
             catalog.add_column(status_col)
-        for sid, code in getattr(self, 'fit_status', {}).items():
-            if int(sid) in row_of:
-                catalog['fit_status'][row_of[int(sid)]] = code
+        recorded = {int(sid): int(code) for sid, code in getattr(self, 'fit_status', {}).items()}
+        for sid, code in recorded.items():
+            if sid in row_of:
+                catalog['fit_status'][row_of[sid]] = code
 
         # Detection-masked sources were deliberately never handed to the engine, so
         # say that rather than leaving them as "never attempted", which is the code
@@ -4621,13 +4667,21 @@ class BaseImage():
                                  f'NaN photometry (fit_status = {FIT_MASKED}).')
 
         # loop over set
+        n_failed = 0
         for source_id in self.model_catalog:
             source = self.model_catalog[source_id]
             if int(source_id) not in row_of:
                 self.logger.warning(f'Source {source_id} is not in the catalog. Skipping.')
                 continue
             irow = row_of[int(source_id)]
+            status = recorded.get(int(source_id))
+            if status not in (None, FIT_OK):
+                # The last fit failed or was never made, so this is an earlier model
+                n_failed += 1
+                continue
             if not hasattr(source, 'statistics'):
+                if status == FIT_OK and _row_has_model(catalog, irow):
+                    continue    # fitted in an earlier session, and already in this row
                 self.logger.warning(f'Source {source_id} was not fit. Skipping.')
                 catalog['fit_status'][irow] = FIT_FAILED
                 continue
@@ -4684,8 +4738,11 @@ class BaseImage():
                     # restore the values the renaming above just moved out of the way.
                     if snapshot is not None:
                         for name, value in flatten_params(snapshot):
-                            if name in MORPHOLOGY_COLUMNS:
+                            if name in MORPHOLOGY_COLUMNS and name not in DETECTION_ANGLE_COLUMNS:
                                 _assign_catalog_value(catalog, name, value, irow)
+
+            for name in DETECTION_ANGLE_COLUMNS:
+                params.pop(name, None)
 
             # Add group_time from statistics. get_params carries it through as well, as
             # one of the statistics that is not per band; this block is what gives the
@@ -4707,6 +4764,10 @@ class BaseImage():
                         self.logger.debug(f'G{group_id}.S{source_id} :: {name} = {value}')
                     else:
                         self.logger.debug(f'G{group_id}.S{source_id} :: {name} = {value:2.2f}')
+
+        if n_failed:
+            self.logger.warning(f'{n_failed} sources have a model but their last fit failed or was '
+                                f'rejected. Their rows were not updated; see fit_status.')
 
         # A FITS binary table cannot hold more than 999 columns: TFIELDS is a
         # three-digit keyword, so astropy fails the write with a VerifyError on
