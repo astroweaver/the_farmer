@@ -78,7 +78,7 @@ DETECTION = {
 }
 USE_DETECTION_WEIGHT = False   # uses the weight -- thresh is then relative!
 USE_DETECTION_MASK = False     # applies mask before detection
-APPLY_DETECTION_MASK = False    # applies mask after detection, removes sources and segments
+APPLY_DETECTION_MASK = False    # applies mask after detection: flags sources, which are then not fitted
 BACK_BW = 32																					# Background mesh box width
 BACK_BH = 32																					# Background mesh box height
 BACK_FW = 2																					# Background filter box width

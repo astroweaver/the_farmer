@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,20 +8,21 @@ name = "farmer"
 # so the package and the module can no longer disagree about the version
 dynamic = ["version"]
 dependencies = [
-# PIN THESE. tractor and astrometry.net define every number this code produces;
-# an unpinned git dependency means a published catalog cannot be reproduced.
-# Replace <sha> with the commit you validated against and record it in the paper.
-"astrometry.net @ git+https://github.com/dstndstn/astrometry.net",
-"tractor @ git+https://github.com/dstndstn/tractor",
+# tractor and astrometry.net are also required, but are installed separately (see
+# README.md). Listed here as git URLs, pip would rebuild them without the options
+# they need, and replace a working astrometry.net with one that has no astrometry.util.
+# They define every number this code produces, so README.md pins the commits that
+# examples/validation was checked with; quote them in the paper. Tractor 11.1.dev12
+# hangs on that field, so rerun it before moving the Tractor pin.
 "numpy>=1.24",
 "scipy>=1.10",
 "astropy>=5.0,<8",
 "h5py>=3.9.0",
-"pathos==0.3.0",
-"regions==0.7",
-"reproject==0.11.0",
-"sep==1.2.1",
-"tqdm==4.65.0",
+"pathos>=0.3.0",
+"regions>=0.7",
+"reproject>=0.11.0",
+"sep>=1.2.1",
+"tqdm>=4.65.0",
 "matplotlib>=3.7",
 ]
 requires-python = ">=3.9"
@@ -30,15 +31,18 @@ authors = [
 ]
 description = "Model photometry for deep, multi-wavelength galaxy surveys"
 readme = "README.md"
-license = {file = "LICENSE.txt"}
+license = "BSD-3-Clause"
+license-files = ["LICENSE.txt"]
 keywords = ["Farmer"]
 
 [project.optional-dependencies]
 dev = ["psutil", "ruff"]
 
 [project.urls]
-Repository = "https://github.com/astroweaver/farmer"
-"Bug Tracker" = "https://github.com/astroweaver/farmer/issues"
+Homepage = "https://github.com/astroweaver/the_farmer"
+Documentation = "https://the-farmer.readthedocs.io/en/latest/"
+Repository = "https://github.com/astroweaver/the_farmer"
+"Bug Tracker" = "https://github.com/astroweaver/the_farmer/issues"
 
 [tool.setuptools.dynamic]
 version = {attr = "farmer.version.__version__"}

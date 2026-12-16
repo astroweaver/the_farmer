@@ -20,6 +20,31 @@ If you want to run from a different directory, add ``sys.path.insert(0, '/path/t
 
 ----
 
+.. _faq-astrometry:
+
+**Q: I get** ``ModuleNotFoundError: No module named 'astrometry.util'``.
+
+pip installed astrometry.net without its compiled modules. Its build ignores errors, so pip reports success anyway. Remove it, and repeat the astrometry.net step of :doc:`installation` with the environment active:
+
+.. code-block:: bash
+
+   pip uninstall -y astrometry
+   pip install --no-build-isolation --config-settings="--build-option=--bdist-dir=$(mktemp -d)" git+https://github.com/dstndstn/astrometry.net@baed34f655ec12265ba8ca4ac5ba6987f5fa5ac4
+
+If that does not help, compile it by hand and read the first error from ``make py``:
+
+.. code-block:: bash
+
+   git clone https://github.com/dstndstn/astrometry.net
+   cd astrometry.net
+   git checkout baed34f655ec12265ba8ca4ac5ba6987f5fa5ac4
+   make
+   make py
+
+Do not run ``pip install astrometry``: the package of that name on PyPI is a different project.
+
+----
+
 **Q: How do I add a new band without rebuilding everything from scratch?**
 
 Use :func:`farmer.update_bricks`. It reads only the HDF5 metadata to check whether a brick already has the band, loading full pixel data only for bricks that need updating:
@@ -40,13 +65,13 @@ No. Band names must not contain a ``'.'`` character (this would break HDF5 key p
 
 **Q: The code cannot find my PSF file. What format is required?**
 
-The Farmer uses PSFEx-format FITS files via ``tractor.psfex.PixelizedPsfEx``. If you have a plain PSF stamp image (not a PSFEx output), you can still use it via ``tractor.psfex.PixelizedPSF``, but you may need to set the appropriate header keywords.
+Either a FITS image of the PSF, with the extension ``.fits``, or a PSFEx model, with the extension ``.psf``. Any other extension is rejected. A ``.fits`` stamp must be on the pixel scale of the band, since it is never resampled. For a PSF that varies over the field, give a table of positions and files; see :doc:`configuration`.
 
 Use ``bin/prep_psf.py`` to:
 
 - Subtract any residual background from the PSF stamp
 - Clip the outer low-signal wings to a target radius
-- Normalize the PSF to unit sum
+- Normalize the flux within a given radius to a given value, such as the encircled-energy fraction there
 - Optionally resample to a target pixel scale
 
 Run it with ``--help`` for all options.
@@ -96,21 +121,22 @@ Yes, via ``GROUP_SIZE_LIMIT``:
 
    GROUP_SIZE_LIMIT = 10   # allow up to 10 sources per group
 
-Be aware that fitting time scales super-linearly with group size, and the optimizer becomes less stable for large groups. The default of 5 is a practical compromise. Groups exceeding the limit are flagged and skipped.
+Be aware that fitting time scales super-linearly with group size, and the optimizer becomes less stable for large groups. The default of 5 is a practical compromise. Groups over the limit are not fitted, and their sources have ``fit_status = 1``.
 
 ----
 
-**Q: Some of my sources are missing from the output catalog. Why?**
+**Q: Some of my sources are missing, or have no photometry. Why?**
 
-Common reasons:
+Only one thing removes a detected source from a brick's catalog: its centroid is in the ``BRICK_BUFFER`` region. The neighbouring brick catalogs it instead.
 
-1. **Detected in the buffer zone** — sources whose centroids fall in the ``BRICK_BUFFER`` region are removed.
-2. **Group size exceeded** — groups with more than ``GROUP_SIZE_LIMIT`` sources are skipped entirely.
-3. **Optimizer timeout** — if ``GROUP_TIMEOUT`` is set and a group takes too long, it is skipped.
-4. **Rejected group** — a group is marked rejected if its bounding box falls outside the brick boundary after dilation (an edge-case of extreme dilation).
-5. **Negative flux** — sources with fitted fluxes below zero are retained in the catalog but may be excluded from some output products depending on ``RESIDUAL_SHOW_NEGATIVE``.
+Every other source keeps its row, and ``fit_status`` says what happened to it:
 
-Check the log file for ``WARNING`` messages about skipped groups.
+- ``1`` — its group was rejected before fitting, usually for having more than ``GROUP_SIZE_LIMIT`` sources.
+- ``2`` — the modelling failed, or reached ``GROUP_TIMEOUT``. The log has the reason.
+- ``3`` — it was never attempted, for example because you only ran some groups.
+- ``4`` — it is on a masked pixel and ``APPLY_DETECTION_MASK`` is set.
+
+Sources with negative fluxes are kept in the catalog, but are left out of the model images unless ``RESIDUAL_SHOW_NEGATIVE = True``.
 
 ----
 
@@ -131,7 +157,7 @@ Negative fluxes arise when the profile model overcorrects for the background or 
 
 **Q: How do I know which model type was assigned to a source?**
 
-Check the ``name`` field in ``brick.model_catalog[source_id]``. Values are:
+Check the ``name`` column of the output catalog. Values are:
 
 - ``'PointSource'``
 - ``'SimpleGalaxy'``
@@ -139,13 +165,13 @@ Check the ``name`` field in ``brick.model_catalog[source_id]``. Values are:
 - ``'DevGalaxy'``
 - ``'FixedCompositeGalaxy'``
 
-In the output FITS catalog, morphological columns (``logre``, ``reff``, ``ellip``, etc.) are ``-99`` for point sources.
+Shape columns (``reff``, ``ba``, ``pa``, etc.) are missing (NaN or masked) for ``PointSource`` and ``SimpleGalaxy``, which have no free shape.
 
 ----
 
 **Q: Can I force all sources to be treated as point sources?**
 
-Yes. In your config, set the decision tree to stop after stage 0 by effectively making the transition cost very high:
+Yes. In your config, make every point-source fit acceptable:
 
 .. code-block:: python
 
@@ -176,11 +202,7 @@ Yes:
 
    GROUP_TIMEOUT = 120   # 2 minutes per group
 
-Groups that exceed the timeout are skipped and logged at ``WARNING`` level. Set ``IGNORE_FAILURES = True`` (the default) to continue processing remaining groups.
-
-.. note::
-   Timeout protection uses ``signal.alarm``, which is **Unix-only** (Linux and macOS).
-   On Windows, ``GROUP_TIMEOUT`` is parsed but ignored — timeouts will not fire.
+Each group then runs in a child process that is terminated at the limit. With ``IGNORE_FAILURES = True`` (the default) the failure is logged and the remaining groups continue.
 
 ----
 
@@ -250,12 +272,12 @@ Stack the FITS tables with ``astropy.table.vstack``:
 
 .. code-block:: python
 
-   from astropy.table import vstack
-   from astropy.io.fits import open as fits_open
-   import glob
+   from astropy.table import Table, vstack
 
-   catalogs = [Table.read(f) for f in sorted(glob.glob('data/output/catalogs/B*.fits'))]
-   full_catalog = vstack(catalogs)
+   # name the files: a glob of B*.cat would also pick up B1_models.cat and B1_apertures.cat
+   brick_ids = range(1, 9)   # N_BRICKS[0] * N_BRICKS[1] bricks, numbered from 1
+   catalogs = [Table.read(f'data/output/catalogs/B{i}.cat', format='fits') for i in brick_ids]
+   full_catalog = vstack(catalogs, metadata_conflicts='silent')
    full_catalog.write('full_catalog.fits', overwrite=True)
 
 Source IDs are unique within a brick but may repeat across bricks. Add a composite key ``brick_id * 1000000 + id`` for a globally unique identifier.
@@ -273,7 +295,7 @@ Citing The Farmer
 
 **Q: What should I cite when using The Farmer?**
 
-Please cite `Weaver et al. 2023 <https://ui.adsabs.harvard.edu/abs/2023arXiv231007757W/abstract>`_ (the algorithm paper) and `Lang et al. 2016 <https://ui.adsabs.harvard.edu/abs/2016ascl.soft04008L/abstract>`_ (The Tractor).
+Please cite `Weaver et al. 2023 <https://doi.org/10.3847/1538-4365/acf850>`_ (the algorithm paper) and `Lang et al. 2016 <https://ui.adsabs.harvard.edu/abs/2016ascl.soft04008L/abstract>`_ (The Tractor).
 
 If your work uses COSMOS2020 photometry, also cite `Weaver et al. 2022 <https://ui.adsabs.harvard.edu/abs/2022ApJS..258...11W/abstract>`_.
 
@@ -290,7 +312,7 @@ Output & Interpretation
 
 **Q: My reduced chi-squared values are much greater than 1. What does that mean?**
 
-Large reduced chi-squared (``rchisq`` ≫ 1) can indicate:
+Large reduced chi-squared (``total_rchisq`` or ``{band}_rchisq`` ≫ 1) can indicate:
 
 - The fitted profile is a poor match to the source morphology (e.g., a strongly irregular galaxy forced into an exponential profile).
 - The PSF model is inaccurate — even a small PSF error dominates for bright compact sources.
@@ -301,15 +323,17 @@ Large reduced chi-squared (``rchisq`` ≫ 1) can indicate:
 
 ----
 
-**Q: What does** ``flag = 1`` **mean in the output catalog?**
+**Q: What does the** ``flag`` **column mean?**
 
-The flag column records fitting issues. A non-zero value indicates the group was skipped, the optimizer did not converge, or the source was assigned a fallback model. Check ``model_tracker`` for the per-stage chi-squared history to diagnose convergence problems.
+``flag`` is the SEP extraction flag from detection, and says nothing about the fit. To select good photometry use ``fit_status == 0``, and check ``{band}_flag``, which is True if any pixel in the source's segment is masked, has zero weight, or has no data in that band. See :ref:`output-columns`.
+
+To keep the per-stage chi-squared history for debugging, run ``generate_models`` with ``keep_tracker=True`` and look at ``brick.model_tracker``.
 
 ----
 
 **Q: Fluxes in one band look systematically wrong. How do I diagnose this?**
 
-1. Check ``PLOT > 1`` to generate group-level residual images and visually inspect the fit.
+1. Set ``PLOT`` to 1 or more to generate group-level residual images and visually inspect the fit.
 2. Verify the zeropoint: fluxes are in native image units; check the ``'zeropoint'`` key.
 3. Verify the PSF model matches the actual image PSF — a mismatch biases fluxes for compact sources.
 4. Check that background subtraction is appropriate: ``backtype = 'flat'`` with ``backregion = 'mosaic'`` works for most ground-based images, but extended emission can require a per-brick background.
@@ -321,7 +345,7 @@ Getting Help
 
 **Q: Where should I report bugs?**
 
-Open an issue at https://github.com/astroweaver/farmer/issues. Please include the full traceback, your Python and package versions, and a minimal reproducer if possible.
+Open an issue at https://github.com/astroweaver/the_farmer/issues. Please include the full traceback, your Python and package versions, and a minimal reproducer if possible.
 
 **Q: I want to use The Farmer for my survey. Who should I contact?**
 

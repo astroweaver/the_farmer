@@ -6,10 +6,10 @@ The Farmer Documentation
 The code has been used to build several major survey catalogs:
 
 - **COSMOS2020** (`Weaver et al. 2022 <https://ui.adsabs.harvard.edu/abs/2022ApJS..258...11W/abstract>`_)
-- **SHELA** (`Leung et al. 2023 <https://ui.adsabs.harvard.edu/abs/2023arXiv230100908L/abstract>`_)
-- **H20** (`Zalesky et al. 2025 <https://ui.adsabs.harvard.edu/abs/2024arXiv240805296Z/abstract>`_)
+- **SHELA** (`Leung et al. 2023 <https://doi.org/10.3847/1538-4365/acfe78>`_)
+- **H20** (`Zalesky et al. 2025 <https://doi.org/10.1051/0004-6361/202451857>`_)
 
-When using The Farmer in published work, please cite `Weaver et al. 2023 <https://ui.adsabs.harvard.edu/abs/2023arXiv231007757W/abstract>`_.
+When using The Farmer in published work, please cite `Weaver et al. 2023 <https://doi.org/10.3847/1538-4365/acf850>`_.
 
 .. note::
    If you plan to use The Farmer for your own survey, we strongly encourage you to
@@ -25,6 +25,7 @@ When using The Farmer in published work, please cite `Weaver et al. 2023 <https:
 
    installation
    quickstart
+   validation
 
 .. toctree::
    :maxdepth: 2

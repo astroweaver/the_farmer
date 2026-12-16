@@ -8,17 +8,57 @@ authors:
     orcid: https://orcid.org/0000-0001-7963-5297
 version: "2.1.0"
 date-released: "2026-06-15"
-url: "https://github.com/astroweaver/farmer"
+url: "https://github.com/astroweaver/the_farmer"
 license: BSD-3-Clause
 preferred-citation:
   type: article
-  title: "The Farmer: A New, Forward-Modelling Photometry Pipeline"
+  title: "The Farmer: A Reproducible Profile-fitting Photometry Package for Deep Galaxy Surveys"
   authors:
     - family-names: Weaver
-      given-names: John R.
+      given-names: J. R.
     - family-names: Zalesky
-      given-names: Lukas
-  journal: "arXiv e-prints"
+      given-names: L.
+    - family-names: Kokorev
+      given-names: V.
+    - family-names: McPartland
+      given-names: C. J. R.
+    - family-names: Chartab
+      given-names: N.
+    - family-names: Gould
+      given-names: K. M. L.
+    - family-names: Shuntov
+      given-names: M.
+    - family-names: Davidzon
+      given-names: I.
+    - family-names: Faisst
+      given-names: A.
+    - family-names: Stickley
+      given-names: N.
+    - family-names: Capak
+      given-names: P. L.
+    - family-names: Toft
+      given-names: S.
+    - family-names: Masters
+      given-names: D.
+    - family-names: Mobasher
+      given-names: B.
+    - family-names: Sanders
+      given-names: D. B.
+    - family-names: Kauffmann
+      given-names: O. B.
+    - family-names: McCracken
+      given-names: H. J.
+    - family-names: Ilbert
+      given-names: O.
+    - family-names: Brammer
+      given-names: G.
+    - family-names: Moneti
+      given-names: A.
+  journal: "The Astrophysical Journal Supplement Series"
+  volume: 269
+  issue: 1
+  start: 20
   year: 2023
-  doi: 10.48550/arXiv.2310.07757
-  url: "https://arxiv.org/abs/2310.07757"
+  month: 11
+  doi: 10.3847/1538-4365/acf850
+  url: "https://doi.org/10.3847/1538-4365/acf850"

@@ -1,7 +1,7 @@
 Quick Start
 ===========
 
-This page walks through a minimal end-to-end run: building bricks, detecting sources, fitting morphological models, and extracting multi-band photometry. It assumes you have completed :doc:`installation` and have FITS images on disk.
+This page walks through a minimal end-to-end run: building bricks, detecting sources, fitting morphological models, and extracting multi-band photometry. It assumes you have completed :doc:`installation` and have FITS images on disk. To try The Farmer without any data of your own, start with :doc:`validation`.
 
 Before you begin
 -----------------
@@ -10,15 +10,15 @@ Have the following ready before starting:
 
 - A **high-resolution detection image** in FITS format. This is the image used for source detection and morphology fitting — ideally a chi-mean stack or a deep optical image. It does not need to be one of the photometric bands.
 - **Science and weight images** for every photometric band you want to measure.
-- **PSF models** for each photometric band (PSFEx ``.fits`` format). See :doc:`configuration` for details; ``bin/prep_psf.py`` can help prepare raw PSF stamps.
+- **PSF models** for each photometric band (a FITS stamp on the pixel scale of the image, or a PSFEx ``.psf`` model). See :doc:`configuration` for details; ``bin/prep_psf.py`` can help prepare raw PSF stamps.
 - Enough disk space: each brick HDF5 file is typically 50–500 MB depending on image size and the number of bands.
 
-The Farmer does **not** reproject images — all bands must already be on the same pixel grid as the detection image, or you must accept that the multi-resolution mapping will introduce small positional uncertainties.
+The bands do not need to share a pixel grid. Each band is fitted on its own pixels, and only the segmentation map is transferred from the detection image to the other grids. Their astrometry must agree, because positions are shared between bands.
 
 Step 1 — Configure your survey
 --------------------------------
 
-Copy ``config/config.py`` into the root of your working directory (or keep it under ``config/``; The Farmer searches both locations). Edit it to point to your images:
+Copy ``config/config.py`` from the repository into a ``config/`` folder in your working directory (The Farmer looks there first, then in ``../config/``). Edit it to point to your images:
 
 .. code-block:: python
    :caption: config/config.py (excerpt)
@@ -61,7 +61,7 @@ Start Python from your working directory (where ``config/`` is visible) and vali
 
    farmer.validate()
 
-``validate()`` checks that every science image exists, the WCS is readable, and each PSF model can be found. Errors here point to misconfigured paths or missing files.
+``validate()`` creates the output directories, then checks that every science image exists, the WCS is readable, the weight and mask have the same shape as the science image, each band has a zeropoint, and each PSF model loads. Problems are listed together in one ``RuntimeError``.
 
 Step 3 — Build bricks
 -----------------------
@@ -88,10 +88,14 @@ Run source detection on the detection band. Sources outside the brick boundary a
 
    farmer.detect_sources(brick_ids=1, write=True)
 
+``write`` defaults to ``False``, which leaves the saved brick unchanged. With several bricks nothing is returned either, so always pass ``write=True`` there.
+
+A brick that already has saved detections keeps them: ``generate_models`` does not detect again. After changing a detection setting, delete the old brick files and build them again.
+
 Step 5 — Determine morphological models
 -----------------------------------------
 
-The Farmer iterates through a decision tree of profile types (point source → SimpleGalaxy → Exp → deV → Composite) to find the best-fit model for each source in the detection band(s):
+The Farmer iterates through a decision tree of profile types (point source → SimpleGalaxy → Exp → deV → Composite) to find the best-fit model for each source in the ``MODEL_BANDS``:
 
 .. code-block:: python
 
@@ -108,7 +112,7 @@ With morphologies fixed, measure fluxes in every configured band:
 
    farmer.photometer(brick_ids=1)
 
-This writes the final catalog to ``data/output/catalogs/``.
+This writes the final catalog to ``data/output/catalogs/B1.cat``, a FITS table despite its extension. Before using it, select ``fit_status == 0``; see :ref:`output-columns`.
 
 Step 7 — Inspect results
 --------------------------
@@ -123,7 +127,7 @@ Step 7 — Inspect results
    # Access the model catalog (OrderedDict keyed by source ID)
    cat = brick.model_catalog
 
-   # Inspect a single group interactively
+   # Inspect a single group interactively (detects, models and measures it)
    group = farmer.quick_group(brick_id=1, group_id=42)
    group.summary()
 
@@ -142,7 +146,7 @@ For a complete survey run processing all bricks in parallel:
    good_bricks = farmer.build_bricks()
 
    # 2. Detect sources in all bricks
-   farmer.detect_sources(brick_ids=good_bricks)
+   farmer.detect_sources(brick_ids=good_bricks, write=True)
 
    # 3. Determine models in all bricks
    farmer.generate_models(brick_ids=good_bricks)

@@ -1,11 +1,11 @@
 Configuration Reference
 ========================
 
-All configuration lives in ``config/config.py``. The Farmer searches for this file first in the current working directory under ``config/``, then one level up. No environment variables or command-line flags are used — the config file is the single source of truth.
+All configuration lives in ``config/config.py``. The Farmer searches for this file first in the current working directory under ``config/``, then one level up. There are no command-line flags. The shipped file reads one environment variable, ``FARMER_DATA``, to set ``PATH_DATA``.
 
 .. note::
    ``config.py`` is a plain Python module, so you can compute paths programmatically,
-   import constants from elsewhere, or use ``os.environ`` for secrets.
+   import constants from elsewhere, or read ``os.environ``.
 
 General Controls
 ----------------
@@ -25,7 +25,7 @@ General Controls
      - Verbosity of the log file. Same options as above, or ``None`` to disable file logging.
    * - ``PLOT``
      - ``0``
-     - Diagnostic plotting level. ``0`` = no plots; ``1`` = brick-level; ``2`` = group-level; ``3`` = verbose group-level; ``4`` = maximum.
+     - Diagnostic plotting level. ``0`` = no plots; ``1`` = a photometry summary per group; ``2`` = also a modelling summary per group and the brick images; ``3`` = also group images at every modelling stage; ``4`` = also the starting model of each stage.
    * - ``NCPUS``
      - ``0``
      - Number of CPU cores for parallel group processing. ``0`` = serial (recommended for debugging).
@@ -34,10 +34,10 @@ General Controls
      - If ``True``, existing output files are silently overwritten.
    * - ``OUTPUT``
      - ``True``
-     - If ``True``, write output files to disk.
+     - Not used by the current code.
    * - ``AUTOLOAD``
      - ``True``
-     - If ``True``, automatically load existing bricks from disk where possible.
+     - Not used by the current code. Bricks already on disk are always loaded.
 
 Directory Paths
 ---------------
@@ -49,7 +49,7 @@ Directory Paths
    * - Parameter
      - Description
    * - ``PATH_DATA``
-     - Root data directory. All other paths are derived from this.
+     - Root data directory. All other paths are derived from this. Taken from the ``FARMER_DATA`` environment variable if it is set.
    * - ``PATH_BRICKS``
      - HDF5 brick files (``B{id}.h5``). Default: ``PATH_DATA/interim/bricks/``.
    * - ``PATH_PSFMODELS``
@@ -82,7 +82,7 @@ The detection image is configured separately from photometric bands:
 
    USE_DETECTION_WEIGHT = False   # use weight image for detection threshold
    USE_DETECTION_MASK   = False   # apply mask before detection
-   APPLY_DETECTION_MASK = False   # remove masked sources after detection
+   APPLY_DETECTION_MASK = False   # flag masked sources after detection, and do not fit them
 
 Photometric Bands
 -----------------
@@ -127,7 +127,7 @@ Band dictionary keys:
      - Path to mask image (non-zero = masked). If absent, no pixels are masked.
    * - ``psfmodel``
      - Yes
-     - Path to a single PSF FITS file **or** path to a two-column ASCII/FITS table of ``RA``, ``DEC``, ``PSF_PATH`` for position-dependent PSFs.
+     - Path to a single PSF (``.fits`` stamp or PSFEx ``.psf`` model) **or** to a table with columns ``ra``, ``dec`` and ``filename`` for position-dependent PSFs. See below.
    * - ``zeropoint``
      - Yes
      - AB magnitude zeropoint. Magnitudes are computed as ``mag = zeropoint − 2.5 × log10(flux)``.
@@ -152,7 +152,7 @@ PSF Models
 
 Two PSF formats are supported:
 
-1. **Constant PSF** — a single FITS image (PSFEx ``.fits`` format or plain stamp). All sources in the band share this PSF.
+1. **Constant PSF** — a single FITS image of the PSF. All sources in the band share it. The image is read from the first extension and must be on the pixel scale of the band: a ``.fits`` stamp is never resampled, and its header is not checked.
 
    .. code-block:: python
 
@@ -324,7 +324,7 @@ Source Grouping
      - Padding added around each group's bounding box when cutting out data for fitting.
    * - ``GROUP_SIZE_LIMIT``
      - ``5``
-     - Maximum number of sources per group. Groups with more members are skipped.
+     - Maximum number of sources per group. Larger groups are not fitted; their sources stay in the catalog with ``fit_status = 1``.
    * - ``FORCE_SIMPLE_MAPPING``
      - ``False``
      - If ``True``, use a simplified (potentially less accurate) pixel-mapping method for multi-resolution segmentation.
@@ -369,16 +369,16 @@ Modeling and the Decision Tree
      - Bands used jointly to determine morphological models.
    * - ``SUFFICIENT_THRESH``
      - ``1``
-     - Chi-squared improvement threshold for accepting a more complex model.
+     - Reduced chi-squared at or below which a model counts as good enough. This is an absolute value, not an improvement between models. See :ref:`decision-tree`.
    * - ``SIMPLEGALAXY_PENALTY``
      - ``0.1``
-     - Extra chi-squared cost added when considering a SimpleGalaxy over a PointSource (discourages trivial point-source rejection).
+     - Added to the reduced chi-squared of the SimpleGalaxy when it is compared with the PointSource. Larger values favour PointSource.
    * - ``SIMPLEGALAXY_REFF``
      - ``0.45``
      - Fixed effective radius of the ``SimpleGalaxy`` model, in arcsec. The 0.45" default comes from the Legacy Survey SIMP model, tuned for roughly 1.2" ground-based seeing, and is too large for space-based data: for Euclid NISP (PSF FWHM 0.32-0.45") it exceeds the resolution limit in most bands, and 82% of fitted ``ExpGalaxy`` radii are smaller (CDFS median 0.296"). Use 0.25-0.30" for NISP and set it per field. Read once at import, so it is a per-run setting rather than a per-band one. It interacts with ``SIMPLEGALAXY_PENALTY`` and ``SUFFICIENT_THRESH``: shrinking it makes ``SimpleGalaxy`` more PSF-like, so sources migrate in *both* directions through the decision tree. Check the model mix and ``total_rchisq`` on one brick before adopting a new value.
    * - ``EXP_DEV_SIMILAR_THRESH``
      - ``0.1``
-     - If the chi-squared difference between Exp and deV models is smaller than this, prefer the simpler model.
+     - If the reduced chi-squared of the Exp and deV fits differ by less than this, neither is preferred and the composite model is tried.
    * - ``RENORM_PSF``
      - ``None``
      - Rescale every PSF stamp so it sums to this value. ``None`` leaves the stamp as-is (the usual choice if ``prepare_psf`` already normalised it). Setting it to ``1.0`` folds whatever PSF flux lies *outside* the stamp into the fitted fluxes as an implicit aperture correction; that factor is logged once per band, stored on ``BaseImage.psf_aperture_correction``, and written to the output headers. For PsfEx (``.psf``) models the sum is the one rendered on the image grid, i.e. the model-grid sum times ``PSF_SAMP**2``.
@@ -416,9 +416,11 @@ Optimizer Settings
 
    A fit can stop moving because it converged, or because the line search ran into
    a parameter bound -- The Tractor's constrained optimizer reports ``dlnp = 0`` for
-   both. Every fit therefore records two flags in the catalog: ``total_hit_limit``
-   (some step hit a bound) and ``total_at_limit`` (the fit *ended* against one). A
-   source with ``total_at_limit = 1`` has not converged in any meaningful sense; its
+   both. Every fit therefore records two flags in the catalog: ``hit_limit``
+   (some step hit a bound) and ``at_limit`` (the fit *ended* against one). In
+   ``B{id}.cat`` they describe the last fit made, normally the forced photometry; the
+   modelling fit has its own ``model_hit_limit`` and ``model_at_limit`` in
+   ``B{id}_models.cat``. A source with ``model_at_limit = 1`` has not converged in any meaningful sense; its
    shape is sitting on the edge of the range allowed in ``stage_models``. Both flags
    are group-wide, since the optimizer reports that some parameter in the joint fit
    hit a bound rather than which one.

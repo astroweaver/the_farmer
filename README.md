@@ -12,10 +12,10 @@ The Farmer measures precise multi-band fluxes and morphologies by fitting parame
 The code underpins several major survey catalogs:
 
 - **COSMOS2020** — [Weaver et al. 2022, ApJS 258, 11](https://ui.adsabs.harvard.edu/abs/2022ApJS..258...11W/abstract)
-- **SHELA** — [Leung et al. 2023](https://ui.adsabs.harvard.edu/abs/2023arXiv230100908L/abstract)
-- **H20** — [Zalesky et al. 2025](https://arxiv.org/abs/2408.05296)
+- **SHELA** — [Leung et al. 2023, ApJS 269, 46](https://doi.org/10.3847/1538-4365/acfe78)
+- **H20** — [Zalesky et al. 2025, A&A 695, A229](https://doi.org/10.1051/0004-6361/202451857)
 
-If you use The Farmer in published work, please cite **[Weaver et al. 2023](https://ui.adsabs.harvard.edu/abs/2023arXiv231007757W/abstract)**. A copy of the paper is at [`docs/The_Farmer_Weaver23.pdf`](docs/The_Farmer_Weaver23.pdf).
+If you use The Farmer in published work, please cite **[Weaver et al. 2023, ApJS 269, 20](https://doi.org/10.3847/1538-4365/acf850)**. A copy of the paper is at [`docs/The_Farmer_Weaver23.pdf`](docs/The_Farmer_Weaver23.pdf).
 
 ---
 
@@ -44,8 +44,9 @@ HDF5 brick  +  FITS catalog
 ## Requirements
 
 - Python ≥ 3.9
-- [The Tractor](https://github.com/dstndstn/tractor) and [astrometry.net](https://github.com/dstndstn/astrometry.net) (install from source — see below)
-- `astropy ≥ 5.0`, `h5py ≥ 3.9`, `sep == 1.2.1`, `pathos == 0.3.0`, `reproject == 0.11.0`, `regions == 0.7`, `tqdm == 4.65.0`, `matplotlib ≥ 3.7`
+- A C compiler and [SWIG](https://www.swig.org), to build the next two
+- [The Tractor](https://github.com/dstndstn/tractor) and [astrometry.net](https://github.com/dstndstn/astrometry.net), built from source (see below)
+- The other Python packages are listed in [`pyproject.toml`](pyproject.toml) and installed automatically
 
 ---
 
@@ -53,19 +54,37 @@ HDF5 brick  +  FITS catalog
 
 ```bash
 # 1. Clone
-git clone https://github.com/astroweaver/farmer.git
-cd farmer
+git clone https://github.com/astroweaver/the_farmer.git
+cd the_farmer
 
-# 2. Install Tractor and astrometry.net from source (not on PyPI)
-pip install git+https://github.com/dstndstn/astrometry.net
-pip install git+https://github.com/dstndstn/tractor.git
+# 2. Create and activate an environment (the astrometry.net build needs it to be active)
+python -m venv .venv
+source .venv/bin/activate
 
-# 3. Install The Farmer and remaining dependencies
+# 3. Build astrometry.net and Tractor from source (several minutes)
+pip install numpy cython "setuptools>=77"
+pip install --no-build-isolation --config-settings="--build-option=--bdist-dir=$(mktemp -d)" git+https://github.com/dstndstn/astrometry.net@baed34f655ec12265ba8ca4ac5ba6987f5fa5ac4
+pip install --no-build-isolation git+https://github.com/dstndstn/tractor.git@4d8b6e401810fa19798703b0aad353cd9a39fcde
+
+# 4. Check them: this must print nothing
+python -c "from astrometry.util.util import Tan; import tractor"
+
+# 5. Install The Farmer and its other dependencies
 pip install -e .
 ```
 
-> **macOS:** run `xcode-select --install` before step 2 to ensure you have a C compiler.  
-> **Linux:** ensure `gcc` and `python3-dev` (or equivalent) are installed.
+Do not skip step 4. pip reports success for astrometry.net even when its build failed; see the [installation guide](https://the-farmer.readthedocs.io/en/latest/installation.html) if it raises an error.
+
+Keep the commit hashes in step 3. These are the versions the validation field below was checked with. With Tractor 11.1 (`11.1.dev12`), fits in that field can run for more than half an hour without finishing.
+
+> **macOS:** first run `xcode-select --install` for a C compiler, and `brew install swig`.  
+> **Linux:** first install `gcc`, `python3-dev` and `swig` (or equivalent).
+
+---
+
+## Test your installation
+
+[`examples/validation`](examples/validation) simulates a small three-band field with known fluxes, runs The Farmer on it (5-10 minutes) and compares the result with the truth. Run it before moving to your own data; [`expected_performance.pdf`](examples/validation/expected_performance.pdf) shows what you should get.
 
 ---
 
@@ -73,9 +92,7 @@ pip install -e .
 
 ### 1. Set up your data directories
 
-```bash
-mkdir -p data/{external,interim/{bricks,psfmodels,logs},output/{figures,catalogs,ancillary}}
-```
+Put your images under one data directory. `farmer.validate()` creates the output directories it needs.
 
 ### 2. Configure
 
@@ -115,7 +132,7 @@ import farmer
 farmer.validate()              # check paths, WCS, PSF models
 
 farmer.build_bricks()          # cut stamps from mosaics, save HDF5
-farmer.detect_sources()        # detect sources
+farmer.detect_sources(write=True)   # detect sources; without write=True the result is discarded
 farmer.generate_models()       # fit morphologies
 farmer.photometer()            # measure fluxes in all bands
 ```
@@ -127,8 +144,8 @@ brick = farmer.load_brick(1)
 brick.summary()
 
 # Dig into a specific group interactively
-group = farmer.quick_group(brick_id=1, group_id=42)
-group.farm()   # determine models + photometry + plots
+group = farmer.quick_group(brick_id=1, group_id=42)   # detects, models and measures this group
+group.plot_summary()
 ```
 
 ---
@@ -147,7 +164,7 @@ Set `NCPUS = 0` while debugging — serial mode makes log output easy to follow 
 
 **Detection image matters.** The detection image drives source positions and morphologies. Use the highest-resolution, deepest image available — a chi-mean stack of your best optical bands is ideal. The photometric bands do not need to match its pixel scale.
 
-**PSF preparation.** The Farmer expects PSFEx-format PSF models. Use `bin/prep_psf.py` to clip, normalize, and optionally resample a raw PSF stamp. A mismatched PSF is the most common cause of large reduced chi-squared values.
+**PSF preparation.** A PSF is either a FITS stamp (`.fits`) on the pixel scale of its image, or a PSFEx model (`.psf`). Use `bin/prep_psf.py` to clip, normalize, and optionally resample a raw PSF stamp. A mismatched PSF is the most common cause of large reduced chi-squared values.
 
 **Adding bands later.** You can add photometric bands to existing bricks without rebuilding from scratch:
 
@@ -156,7 +173,7 @@ farmer.update_bricks(bands=['irac_ch1'])
 farmer.photometer(bands=['irac_ch1'])
 ```
 
-**Parallel processing.** Set `NCPUS = 8` (or however many cores you have) for production runs. Groups are distributed one at a time across workers, keeping memory usage flat.
+**Parallel processing.** Set `NCPUS = 8` (or however many cores you have) for production runs. Groups are distributed one at a time across workers. Each worker holds its own copy of much of the brick, so on large bricks memory, not core count, usually sets the limit.
 
 **Timeout protection.** Long-running or diverging groups can stall a run. Set `GROUP_TIMEOUT = 120` (seconds) to skip them automatically and continue.
 
@@ -170,12 +187,12 @@ farmer.photometer(bands=['irac_ch1'])
 | `B{id}.cat` | `PATH_CATALOGS/` | Source catalog with fluxes, magnitudes, morphologies |
 | `B{id}_models.cat` | `PATH_CATALOGS/` | Full modelling-stage solution + its point-source reference |
 | `B{id}_apertures.cat` | `PATH_CATALOGS/` | Aperture photometry (set `DO_APERTURE_PHOT`) |
-| `B{id}_*.png` | `PATH_FIGURES/` | Diagnostic plots (set `PLOT > 0`) |
+| `*.pdf` | `PATH_FIGURES/` | Diagnostic plots (set `PLOT > 0`) |
 | `B{id}.fits` | `PATH_ANCILLARY/` | Per-brick science, model, residual and chi images |
 | `M{band}_{model,residual,chi}.fits` | `PATH_ANCILLARY/` | Seamless full-field images (`farmer.rebuild_mosaic()`) |
 | `B{id}_*.reg` | `PATH_ANCILLARY/` | DS9 region files |
 
-Key catalog columns: `id`, `ra`, `dec`, `brick_id`, `group_id`, `{band}_flux`, `{band}_flux_ujy`, `{band}_mag`, `logre`, `reff`, `ellip`, `pa`, `chisq`, `rchisq`, `flag`.
+Key catalog columns: `id`, `ra`, `dec`, `brick_id`, `group_id`, `{band}_flux`, `{band}_flux_ujy`, `{band}_mag`, `name` (model type), `reff`, `ba`, `pa`, `total_chisq`, `total_rchisq`, `fit_status` (0 = fitted).
 
 The plain flux and chi-squared columns are the forced photometry. The fit that *chose* each model — free morphology, `MODEL_BANDS` only — keeps its own `model_*` columns (`model_ra`, `model_{band}_flux`, `model_total_rchisq`, and `model_ps_*` for the point-source fit it was preferred over), with the full solution in `B{id}_models.cat`.
 
@@ -183,7 +200,7 @@ The plain flux and chi-squared columns are the forced photometry. The fit that *
 
 ## Documentation
 
-Full documentation — installation, configuration reference, pipeline description, API reference, and FAQ — is in `docs/`. Build it locally with:
+Full documentation is at **[the-farmer.readthedocs.io](https://the-farmer.readthedocs.io/en/latest/)**: installation, configuration reference, pipeline description, API reference, and FAQ. The source is in `docs/`; build it locally with:
 
 ```bash
 pip install sphinx sphinx-rtd-theme sphinx-copybutton
@@ -203,12 +220,18 @@ cd docs && make html
 
 ```bibtex
 @ARTICLE{Weaver2023,
-  author  = {{Weaver}, John R. and others},
-  title   = "{The Farmer: A New, Forward-Modelling Photometry Pipeline}",
-  journal = {arXiv e-prints},
+  author  = {{Weaver}, J.~R. and {Zalesky}, L. and {Kokorev}, V. and {McPartland}, C.~J.~R. and {Chartab}, N. and {Gould}, K.~M.~L. and {Shuntov}, M. and {Davidzon}, I. and {Faisst}, A. and {Stickley}, N. and {Capak}, P.~L. and {Toft}, S. and {Masters}, D. and {Mobasher}, B. and {Sanders}, D.~B. and {Kauffmann}, O.~B. and {McCracken}, H.~J. and {Ilbert}, O. and {Brammer}, G. and {Moneti}, A.},
+  title   = "{The Farmer: A Reproducible Profile-fitting Photometry Package for Deep Galaxy Surveys}",
+  journal = {\apjs},
   year    = 2023,
-  eid     = {arXiv:2310.07757},
-  doi     = {10.48550/arXiv.2310.07757}
+  month   = nov,
+  volume  = {269},
+  number  = {1},
+  eid     = {20},
+  pages   = {20},
+  doi     = {10.3847/1538-4365/acf850},
+  archivePrefix = {arXiv},
+  eprint  = {2310.07757}
 }
 ```
 
@@ -227,6 +250,6 @@ Also cite The Tractor:
 
 ## Contact
 
-Questions, bug reports, and feature requests are welcome at [john.weaver.astro@gmail.com](mailto:john.weaver.astro@gmail.com) or via [GitHub Issues](https://github.com/astroweaver/farmer/issues).
+Questions, bug reports, and feature requests are welcome at [john.weaver.astro@gmail.com](mailto:john.weaver.astro@gmail.com) or via [GitHub Issues](https://github.com/astroweaver/the_farmer/issues).
 
 If you plan to use The Farmer for a new survey, reaching out first is strongly recommended — we are happy to walk you through the configuration for your specific data.

@@ -152,15 +152,14 @@ brick = farmer.load_brick(central_id)
 brick.summary()
 
 # Access the source catalog as an astropy Table:
-#   from astropy.io import fits
 #   from astropy.table import Table
-#   cat = Table.read(f'data/output/catalogs/B{central_id}_catalog.fits')
-#   print(cat['ra', 'dec', 'hsc_i_flux', 'hsc_i_mag', 'rchisq'])
+#   cat = Table.read(f'data/output/catalogs/B{central_id}.cat', format='fits')
+#   print(cat['ra', 'dec', 'hsc_i_flux', 'hsc_i_mag', 'total_rchisq', 'fit_status'])
 
 # ---------------------------------------------------------------------------
 # STEP 6 — Debug a single group interactively
-# quick_group loads the brick, spawns the group, runs detection, and returns
-# a ready-to-model Group object.  Set PLOT >= 2 in config.py to generate
+# quick_group loads the brick, runs detection, spawns the group, then models and
+# measures it, and returns the Group object.  Set PLOT >= 2 in config.py to generate
 # cutout images at each decision-tree stage.
 # ---------------------------------------------------------------------------
 
@@ -168,10 +167,7 @@ brick.summary()
 group = farmer.quick_group(brick_id=central_id, group_id=42)
 group.summary()
 
-# Run the full modeling + photometry pipeline on this group and save plots:
-#   group.farm()
-
-# Or step through manually for detailed inspection:
+# To step through manually instead, start from brick.spawn_group(group_id):
 #   group.determine_models()   # run decision tree
 #   group.force_models()       # forced photometry
 #   group.plot_summary()       # save diagnostic plot
@@ -182,6 +178,6 @@ group.summary()
 # ---------------------------------------------------------------------------
 
 # good_bricks = farmer.build_bricks()
-# farmer.detect_sources(brick_ids=good_bricks)
+# farmer.detect_sources(brick_ids=good_bricks, write=True)
 # farmer.generate_models(brick_ids=good_bricks)
 # farmer.photometer(brick_ids=good_bricks)

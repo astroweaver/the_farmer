@@ -19,22 +19,22 @@ The Farmer requires **Python 3.9 or later**. It depends on several astronomical 
      - ≥ 5.0
      - FITS I/O, WCS, sky coordinates, units
    * - ``sep``
-     - 1.2.1
+     - ≥ 1.2.1
      - Source Extractor Python bindings (detection)
    * - ``h5py``
      - ≥ 3.9.0
      - HDF5 brick serialization
    * - ``pathos``
-     - 0.3.0
+     - ≥ 0.3.0
      - Multiprocessing pool for parallel group processing
    * - ``reproject``
-     - 0.11.0
+     - ≥ 0.11.0
      - Image reprojection between pixel grids
    * - ``regions``
-     - 0.7
+     - ≥ 0.7
      - DS9 region file output
    * - ``tqdm``
-     - 4.65.0
+     - ≥ 4.65.0
      - Progress bars
    * - ``matplotlib``
      - ≥ 3.7
@@ -53,10 +53,10 @@ Installing from Source
 
    .. code-block:: bash
 
-      git clone https://github.com/astroweaver/farmer.git
-      cd farmer
+      git clone https://github.com/astroweaver/the_farmer.git
+      cd the_farmer
 
-2. **Create a virtual environment** (recommended)
+2. **Create and activate a virtual environment.** The astrometry.net build runs whichever ``python3`` is first on your path, so the environment must be active.
 
    .. code-block:: bash
 
@@ -64,46 +64,46 @@ Installing from Source
       source .venv/bin/activate  # Linux/macOS
       # .venv\Scripts\activate   # Windows
 
-3. **Install Tractor and astrometry.net from source**
+3. **Build astrometry.net and The Tractor**
 
-   These two packages are not on PyPI and must be installed directly from GitHub.
+   Both are compiled from their GitHub sources, which needs a C compiler and
+   `SWIG <https://www.swig.org>`_. On macOS, first run ``xcode-select --install`` and
+   ``brew install swig``. On Linux, install ``gcc``, ``make``, ``python3-dev`` and ``swig``
+   (or equivalent). Then:
 
    .. code-block:: bash
 
-      pip install git+https://github.com/dstndstn/astrometry.net
-      pip install git+https://github.com/dstndstn/tractor.git
+      pip install numpy cython "setuptools>=77"
+      pip install --no-build-isolation --config-settings="--build-option=--bdist-dir=$(mktemp -d)" git+https://github.com/dstndstn/astrometry.net@baed34f655ec12265ba8ca4ac5ba6987f5fa5ac4
+      pip install --no-build-isolation git+https://github.com/dstndstn/tractor.git@4d8b6e401810fa19798703b0aad353cd9a39fcde
 
-   .. note::
-      Building ``astrometry.net`` requires a C compiler and ``numpy`` headers.
-      On macOS, install Xcode Command Line Tools (``xcode-select --install``) first.
-      On Linux, ``gcc`` and ``python3-dev`` (or equivalent) are required.
+   ``--no-build-isolation`` lets the builds see ``numpy``. ``--bdist-dir`` must be an absolute
+   path: without it, astrometry.net's compiled files are left out of the package that pip installs.
 
-4. **Install The Farmer and remaining dependencies**
+   The hashes after ``@`` fix the versions to those the simulated field in :doc:`validation`
+   was checked with. Do not drop the one for Tractor: with Tractor 11.1 (``11.1.dev12``), fits
+   in that field can run for more than half an hour without finishing. If you do use another
+   version, set ``GROUP_TIMEOUT`` (see :doc:`configuration`) and rerun the simulated field first.
+
+4. **Check both packages**
+
+   .. code-block:: bash
+
+      python -c "from astrometry.util.util import Tan; import tractor"
+
+   This must print nothing. Do not skip it: the astrometry.net build ignores its own errors,
+   so pip reports success even when the result is unusable. If it fails, see
+   :ref:`the FAQ entry on astrometry.util <faq-astrometry>`.
+
+5. **Install The Farmer and its other dependencies**
 
    .. code-block:: bash
 
       pip install -e .
 
-   The ``-e`` flag installs in editable mode, so changes to the source are reflected immediately.
-
-   Alternatively, install dependencies individually and then add the package:
-
-   .. code-block:: bash
-
-      pip install "astropy>=5.0" "h5py>=3.9.0" "pathos==0.3.0" "regions==0.7" \
-                  "reproject==0.11.0" "sep==1.2.1" "tqdm==4.65.0" "matplotlib>=3.7"
-      pip install -e .
-
-Using Pipenv
-------------
-
-A ``Pipfile`` is included for users who prefer ``pipenv``:
-
-.. code-block:: bash
-
-   pip install pipenv
-   pipenv install
-   pipenv shell
+   Keep the ``-e`` (editable) flag. The detection kernels in ``config/conv_filters/`` are read
+   from the source checkout, so with a regular ``pip install``, including
+   ``pip install git+https://...``, the default ``FILTER_KERNEL`` is not found.
 
 Verifying the Installation
 ---------------------------
@@ -122,24 +122,29 @@ You should see the startup banner followed by the prompt::
    ...
    You should start by running farmer.validate()!
 
-If you see a ``RuntimeError`` mentioning ``config``, see :ref:`faq-config`.
+The import needs a ``config/config.py`` in the current directory; the one in the repository will do. If you see a ``RuntimeError`` mentioning ``config``, see :ref:`faq-config`.
+
+To check that the results are right, and not only that the import works, run the simulated field described in :doc:`validation`.
 
 Data Directory Setup
 ---------------------
 
-The Farmer expects a specific directory layout for input and output files. The paths are configured in ``config/config.py``. Before running, create the required directories:
+Input and output locations are set in ``config/config.py``. Point ``PATH_DATA`` to your data directory (absolute path recommended), either by editing the file or by setting the ``FARMER_DATA`` environment variable. The default layout is:
 
-.. code-block:: bash
+.. code-block:: text
 
-   mkdir -p data/external
-   mkdir -p data/interim/bricks
-   mkdir -p data/interim/psfmodels
-   mkdir -p data/interim/logs
-   mkdir -p data/output/figures
-   mkdir -p data/output/catalogs
-   mkdir -p data/output/ancillary
+   data/
+   ├── external/            ← your images
+   ├── interim/
+   │   ├── bricks/
+   │   ├── psfmodels/       ← your PSF models
+   │   └── logs/
+   └── output/
+       ├── figures/
+       ├── catalogs/
+       └── ancillary/
 
-Then point ``PATH_DATA`` in ``config/config.py`` to your ``data/`` directory (absolute path recommended).
+``farmer.validate()`` creates every directory in this layout except ``external/``.
 
 Building Documentation
 -----------------------

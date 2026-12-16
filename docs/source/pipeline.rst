@@ -21,18 +21,19 @@ The mosaic is divided into ``N_BRICKS[0] × N_BRICKS[1]`` rectangular bricks. Br
 - **Interior region**: the true brick footprint used for catalog output.
 - **Buffered region**: a padded cutout used for fitting (sources near the edges see full profiles from their neighbors rather than truncated ones).
 
-Sources detected in the buffer are discarded from the catalog. Their flux is still accounted for during fitting via their segment pixels.
+Sources centred in the buffer are discarded, because the neighbouring brick catalogs them.
+
+Brick 1 is at the origin of the detection image (lowest x and y). IDs increase along x first, then y. For ``N_BRICKS = (4, 2)``, with the image displayed in the usual way:
 
 .. code-block:: text
 
-   ┌─────────────────────────────┐
-   │  MOSAIC                     │
-   │  ┌──────┬──────┬──────┬──┐  │
-   │  │ B1   │ B2   │ B3   │B4│  │
-   │  ├──────┼──────┼──────┼──┤  │
-   │  │ B5   │ B6   │ B7   │B8│  │
-   │  └──────┴──────┴──────┴──┘  │
-   └─────────────────────────────┘
+   y
+   ↑  ┌──────┬──────┬──────┬──────┐
+   │  │ B5   │ B6   │ B7   │ B8   │
+   │  ├──────┼──────┼──────┼──────┤
+   │  │ B1   │ B2   │ B3   │ B4   │
+   │  └──────┴──────┴──────┴──────┘
+   └────────────────────────────────→ x
 
 Source Detection
 -----------------
@@ -43,7 +44,7 @@ Detection uses ``sep`` (the Python interface to Source Extractor) on the detecti
 2. **Convolution** — the image is convolved with the kernel specified by ``FILTER_KERNEL``.
 3. **Thresholding** — pixels exceeding ``THRESH`` (relative to RMS if ``USE_DETECTION_WEIGHT=True``, else absolute) in contiguous areas of at least ``MINAREA`` pixels are marked as detections.
 4. **Deblending** — overlapping detections are split using ``DEBLEND_NTHRESH`` thresholds and minimum contrast ``DEBLEND_CONT``.
-5. **Masking** — if ``USE_DETECTION_MASK`` was set the mask has already been applied above, at step 3; if ``APPLY_DETECTION_MASK`` is set, sources whose centroids land on masked pixels are dropped here instead. The two are independent.
+5. **Masking** — if ``USE_DETECTION_MASK`` was set the mask has already been applied above, at step 3; if ``APPLY_DETECTION_MASK`` is set, sources whose centroids land on masked pixels are flagged here. They stay in the catalog but are never grouped or fitted (see :ref:`masked-sources`). The two settings are independent.
 6. **Buffer masking** — sources whose centroids fall in the brick buffer zone are removed. Pixels belonging to their segments are masked.
 7. **World coordinates** — pixel centroids are projected to RA/Dec via the WCS.
 
@@ -87,7 +88,9 @@ where :math:`f_k` is the flux of source :math:`k`, :math:`S_k` is its surface br
 
    \mathcal{L} = -\frac{1}{2} \sum_{x,y} \frac{\left[ I_{\rm obs}(x,y) - I_{\rm model}(x,y) \right]^2}{\sigma^2(x,y)}
 
-where :math:`\sigma^2` is the inverse weight (variance) image. The optimizer minimizes :math:`-\ln \mathcal{L}` using damped least-squares (Levenberg–Marquardt), or optionally the Ceres Solver.
+where :math:`\sigma^2` is the variance, the inverse of the weight image. The optimizer minimizes :math:`-\ln \mathcal{L}` using damped least-squares (Levenberg–Marquardt), or optionally the Ceres Solver.
+
+.. _decision-tree:
 
 Decision Tree
 ~~~~~~~~~~~~~~
@@ -101,25 +104,28 @@ The decision tree determines the best-fit profile type for each source. It runs 
    * - Stage
      - Model Type
      - Description
-   * - 0
+   * - 1
      - PointSource
      - Delta-function convolved with PSF. No free shape parameters.
-   * - 1
-     - SimpleGalaxy
-     - Fixed exponential profile, effective radius = 0.45″, circular. Tests whether the source is at all resolved.
    * - 2
+     - SimpleGalaxy
+     - Circular exponential profile with a fixed effective radius, ``SIMPLEGALAXY_REFF`` (0.45″ by default). Tests whether the source is at all resolved.
+   * - 3
      - ExpGalaxy
      - Exponential disk with free effective radius, ellipticity, and position angle.
-   * - 3
+   * - 4
      - DevGalaxy
      - de Vaucouleurs (r^1/4) profile with free shape parameters.
-   * - 4
-     - FixedCompositeGalaxy (Comp)
-     - Bulge + disk composite with a free bulge fraction ``fracDev``. If no model at stages 0–3 gives a significantly better fit than PointSource, the source remains a PointSource.
-   * - 10 (final)
-     - Winning model
-     - Re-optimize the winning model under ``PHOT_PRIORS`` before photometry.
-   * - 11 (phot)
+   * - 5
+     - FixedCompositeGalaxy
+     - Bulge + disk composite with a free bulge fraction ``fracDev``.
+   * - Final
+     - Chosen models
+     - Once every source in the group has a model, all of them are fitted together once more.
+   * - 10
+     - Photometry setup
+     - Statistics of the chosen models in the photometric bands, before the forced fit.
+   * - 11
      - Forced photometry
      - Morphology frozen via ``PHOT_PRIORS``; only fluxes (and optionally position within a tight prior) are free.
 
@@ -127,7 +133,7 @@ At each stage, the optimizer runs up to ``MAX_STEPS`` iterations. Convergence is
 
 .. note::
 
-   A fit that has run into a parameter bound also reports :math:`\Delta \ln \mathcal{L} = 0` and so satisfies that criterion without having converged. The two are told apart by the ``total_hit_limit`` and ``total_at_limit`` flags in the catalog; see the note under Optimizer Settings in :doc:`configuration`.
+   A fit that has run into a parameter bound also reports :math:`\Delta \ln \mathcal{L} = 0` and so satisfies that criterion without having converged. The two are told apart by the ``hit_limit`` and ``at_limit`` flags; see the note under Optimizer Settings in :doc:`configuration`.
 
 The chi-squared statistic:
 
@@ -137,13 +143,19 @@ The chi-squared statistic:
 
 is computed for each source using its segmentation pixels.
 
-Decision logic at each step:
+The decisions compare the **reduced** chi-squared, :math:`\chi^2_\nu`, summed over the ``MODEL_BANDS``. A model is *sufficient* if :math:`\chi^2_\nu \le` ``SUFFICIENT_THRESH``. Each source is decided separately:
 
-- **PointSource → SimpleGalaxy**: if Δχ² > ``SIMPLEGALAXY_PENALTY``, try SimpleGalaxy.
-- **SimpleGalaxy → ExpGalaxy**: if Δχ² > ``SUFFICIENT_THRESH``, allow free-shape Exp.
-- **ExpGalaxy vs DevGalaxy**: both are tried; the better fit wins (ties go to Exp).
-- **Exp/Dev → Composite**: if Δχ² > ``SUFFICIENT_THRESH`` for any source in the group, upgrade.
-- **Fallback**: if a more complex model fails to converge or produces unphysical parameters, revert to the simpler one.
+1. **PointSource or galaxy?** PointSource and SimpleGalaxy are both fitted. PointSource is chosen if it is sufficient and its :math:`\chi^2_\nu` is no larger than that of SimpleGalaxy plus ``SIMPLEGALAXY_PENALTY``. Otherwise ExpGalaxy and DevGalaxy are both fitted.
+2. **Which galaxy?** Checked in this order:
+
+   - Neither Exp nor deV is sufficient: try the composite.
+   - SimpleGalaxy is sufficient and at least as good as both: choose SimpleGalaxy.
+   - Exp and deV differ by less than ``EXP_DEV_SIMILAR_THRESH``: try the composite.
+   - Otherwise choose the better of Exp and deV.
+
+3. **Is the composite needed?** Exp is chosen if it is sufficient and at least as good as the composite; then deV, on the same terms; then the composite, if it is sufficient. If none is sufficient, the model with the lowest :math:`\chi^2_\nu` of all five is chosen.
+
+Because the threshold is absolute, the weights must be on the right scale. If they are too small (noise overestimated), every :math:`\chi^2_\nu` is low and galaxies are accepted as point sources; if they are too large, nothing is sufficient and most sources go through all five models.
 
 During modelling, positions are updated under a Gaussian prior (``MODEL_PRIORS['pos']``) to prevent large astrometric shifts. At the photometry stage they are frozen by the shipped ``PHOT_PRIORS`` (a tight Gaussian prior is the configurable alternative -- see :doc:`configuration`). Position derivatives are finite differences, and the step they use is set by ``POS_STEP`` (see :doc:`configuration`): the shipped ``'auto'`` resolves it to a tenth of the finest staged pixel, whereas The Tractor's own 0.36" step is wider than a space-based PSF core and leaves position fits nearly immobile.
 
@@ -185,36 +197,23 @@ All brick state is serialized to HDF5 via ``h5py``. The hierarchy is:
 .. code-block:: text
 
    B{brick_id}.h5
-   ├── attributes               ← brick metadata (position, size, bands, config)
-   ├── detection/
-   │   ├── science              ← Cutout2D (data array + WCS + position)
-   │   ├── weight
-   │   ├── mask
-   │   ├── background
-   │   ├── rms
-   │   ├── segmap
-   │   ├── groupmap
-   │   └── catalogs/
-   │       └── science          ← astropy.Table
-   ├── {band}/
-   │   ├── science
-   │   ├── weight
-   │   ├── mask
-   │   ├── background
-   │   ├── psfcoords
-   │   ├── psflist
-   │   └── catalogs/
-   │       └── science
-   └── model_catalog/
-       └── {source_id}/
-           ├── name             ← model type string
-           ├── ra, dec          ← sky coordinates
-           ├── ra_err, dec_err  ← 1σ uncertainties
-           ├── {band}_flux      ← fitted flux
-           ├── {band}_flux_err
-           ├── logre, reff      ← effective radius
-           ├── ellip, theta     ← shape
-           └── chisq, rchisq    ← goodness of fit
+   ├── (attributes)             ← brick_id, position, filename, ...
+   ├── config/                  ← the configuration the brick was made with
+   ├── data/
+   │   ├── detection/
+   │   │   ├── science          ← Cutout2D (data array + WCS + position)
+   │   │   ├── weight, mask, background, rms
+   │   │   └── segmap, groupmap
+   │   └── {band}/              ← the same, plus the PSF list (psfcoords, psflist)
+   ├── catalogs/
+   │   └── detection/science    ← astropy.Table
+   ├── model_catalog/
+   │   └── {source_id}/         ← attributes: name, pos.ra, pos.dec,
+   │       │                      brightness.{band}, shape.logre, shape.ee1, shape.ee2
+   │       └── variance/        ← the variance of each parameter
+   ├── fit_status               ← fit_status of each source
+   ├── model_priors, phot_priors
+   └── headers/, properties/, wcs, ...
 
 The serialization handles ``astropy.Table``, ``astropy.nddata.Cutout2D``, numpy arrays, Python scalars, and nested dicts. Custom types (``OrderedDict``, ``SkyCoord``, ``Quantity``) are reconstructed on load.
 

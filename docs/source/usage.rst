@@ -81,7 +81,7 @@ After detection, ``brick.catalogs['detection']['science']`` contains an ``astrop
 Group population and size limits
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Sources are grouped via morphological dilation (see :func:`~farmer.utils.dilate_and_group`). The ``DILATION_RADIUS`` config parameter controls how far apart two sources can be and still be placed in the same group. Groups larger than ``GROUP_SIZE_LIMIT`` (default: 5) are skipped.
+Sources are grouped via morphological dilation (see :func:`~farmer.utils.dilate_and_group`). The ``DILATION_RADIUS`` config parameter controls how far apart two sources can be and still be placed in the same group. Groups larger than ``GROUP_SIZE_LIMIT`` (default: 5) are not fitted; their sources stay in the catalog with ``fit_status = 1`` and no photometry.
 
 Modeling
 ---------
@@ -158,13 +158,15 @@ For debugging or exploring individual detections, use ``quick_group``:
 
 .. code-block:: python
 
-   # Load brick, detect sources, spawn group, model it, and return
+   # Load the brick, detect sources, then model and measure one group
    group = farmer.quick_group(brick_id=1, group_id=42)
 
    group.summary()          # print image statistics
-   group.farm()             # determine models + photometry + plots (in one call)
+   group.plot_summary()     # write the summary PDF to PATH_FIGURES
 
-   # Step through manually
+   # Or spawn the group from a brick and step through it
+   brick = farmer.load_brick(1)
+   group = brick.spawn_group(42)
    group.determine_models()
    group.force_models()
    group.plot_summary()
@@ -193,7 +195,7 @@ Set ``NCPUS`` in ``config.py`` to the number of cores you want to use. Groups ar
 
    NCPUS = 8   # 0 = serial (recommended for debugging)
 
-Parallel processing uses ``imap`` with ``chunksize=1``, so groups are farmed out one at a time. This keeps memory usage low but adds some overhead per group. For very small groups, serial mode (``NCPUS=0``) is often faster.
+Parallel processing uses ``imap`` with ``chunksize=1``, so groups are farmed out one at a time. For very small groups, serial mode (``NCPUS=0``) is often faster. Each worker takes a copy of much of the brick, so memory grows with the number of workers and, for large bricks, usually limits ``NCPUS`` before the core count does.
 
 .. warning::
    Parallel processing requires that all objects sent to worker processes are
@@ -210,10 +212,7 @@ To prevent a single slow or diverging group from halting a production run, set `
 
    GROUP_TIMEOUT = 120   # seconds; None to disable
 
-Groups that exceed the timeout are flagged and skipped. The failure is logged at ``WARNING`` level.
-
-.. note::
-   ``GROUP_TIMEOUT`` relies on ``signal.alarm`` (Unix only) and has no effect on Windows.
+Each group then runs in its own child process, which is terminated at the limit. The failure is logged and the run continues, unless ``IGNORE_FAILURES = False``, in which case it raises.
 
 Output Files
 -------------
@@ -230,9 +229,22 @@ Source catalogs
 
 FITS tables are written to ``PATH_CATALOGS``:
 
-- ``B{brick_id}_catalog.fits`` — all sources in the brick
+- ``B{brick_id}.cat`` — all sources in the brick, with the forced photometry
+- ``B{brick_id}_models.cat`` — the full modelling solution (see below)
+- ``B{brick_id}_apertures.cat`` — aperture photometry, if ``DO_APERTURE_PHOT = True``
 
-Key catalog columns:
+The extension is ``.cat`` but the format is FITS, so tell astropy:
+
+.. code-block:: python
+
+   from astropy.table import Table
+   cat = Table.read('data/output/catalogs/B1.cat', format='fits')
+   good = cat[cat['fit_status'] == 0]
+
+.. _output-columns:
+
+Key catalog columns
+~~~~~~~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -252,36 +264,52 @@ Key catalog columns:
      - Group integer ID this source belongs to
    * - ``group_pop``
      - Number of sources in the group
+   * - ``fit_status``
+     - Whether the source was fitted: 0 = fitted, 1 = group rejected before fitting
+       (for example, larger than ``GROUP_SIZE_LIMIT``), 2 = fit failed, 3 = never
+       attempted, 4 = masked (see :ref:`masked-sources`). Only 0 has usable photometry.
+   * - ``name``
+     - Model type: ``PointSource``, ``SimpleGalaxy``, ``ExpGalaxy``, ``DevGalaxy`` or
+       ``FixedCompositeGalaxy``
    * - ``{band}_flux``
      - Tractor-fitted flux (native image units)
    * - ``{band}_flux_err``
-     - 1-sigma flux uncertainty from Hessian
+     - 1-sigma flux uncertainty from Hessian. With the shape frozen it leaves out the
+       uncertainty on the shape and on the choice of model.
    * - ``{band}_flux_ujy``
      - Flux converted to microjanskys
    * - ``{band}_mag``
      - AB magnitude from zeropoint
    * - ``{band}_mag_err``
      - AB magnitude uncertainty
-   * - ``logre``
-     - log10 effective radius (arcsec); -99 for point sources
-   * - ``ellip``
-     - Ellipticity ε = (1 − b/a)
-   * - ``theta``
-     - Position angle (degrees E of N)
    * - ``reff``
      - Effective radius (arcsec)
+   * - ``logre``
+     - Natural logarithm of ``reff`` in arcsec
    * - ``ba``
      - Axis ratio b/a
+   * - ``ellip``
+     - The Tractor's ellipticity, (1 − b/a) / (1 + b/a), not 1 − b/a
    * - ``pa``
-     - Position angle (degrees)
-   * - ``chisq``
-     - Total chi-squared residual
-   * - ``rchisq``
-     - Reduced chi-squared
-   * - ``ndof``
-     - Degrees of freedom
+     - Position angle of the major axis, degrees East of North, in [0, 180)
+   * - ``theta``
+     - Avoid; use ``pa``. For ``ExpGalaxy`` and ``DevGalaxy`` this is the fitted angle in
+       degrees East of North, but for every other source it is still the detection value
+       from SEP, in radians from the image x axis.
+   * - ``fracdev``
+     - de Vaucouleurs fraction of a ``FixedCompositeGalaxy``
+   * - ``total_chisq``, ``total_rchisq``, ``total_ndof``
+     - Chi-squared, reduced chi-squared and degrees of freedom over all fitted bands,
+       within the source's segment
+   * - ``{band}_chisq``, ``{band}_rchisq``, ``{band}_ndof``
+     - The same for one band
+   * - ``{band}_flag``
+     - True if any pixel in the source's segment is masked, has zero weight, or has no data
    * - ``flag``
-     - Quality flag (0 = good)
+     - SEP extraction flag from detection (0 = clean). It says nothing about the fit;
+       use ``fit_status``.
+   * - ``hit_limit``, ``at_limit``
+     - Whether the fit touched, or ended at, a parameter limit; see :doc:`configuration`
    * - ``model_ra``, ``model_dec``
      - Centroid the morphology was solved at
    * - ``model_{band}_flux``, ``model_{band}_flux_err``
@@ -299,10 +327,12 @@ Key catalog columns:
        photometry measured for it (``phot_`` for a multi-band run, ``{band}_``
        for a single-band one). The plain column keeps the modelling solution.
 
+Values that do not apply to a source, such as ``reff`` for a point source, are missing: NaN in the file, and masked when astropy reads it. The two components of a ``FixedCompositeGalaxy`` have their own shape columns, ending in ``_exp`` and ``_dev`` (``reff_exp``, ``pa_dev``, ...), and its plain shape columns are missing.
+
 Two stages, two sets of numbers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The plain ``{band}_flux`` and ``chisq``/``rchisq`` columns hold the forced
+The plain ``{band}_flux`` and ``{band}_chisq``/``total_chisq`` columns hold the forced
 photometry: fluxes fitted in every band with morphology frozen. That is the
 deliverable, but it is not the fit that chose each model. The decision tree
 measured its own photometry and chi-squared in ``MODEL_BANDS``, with morphology
@@ -325,11 +355,12 @@ whichever run determined the models; a photometry-only run leaves it alone.
 Figures
 ~~~~~~~
 
-If ``PLOT > 0``, diagnostic images are written to ``PATH_FIGURES``:
+If ``PLOT > 0``, diagnostic PDFs are written to ``PATH_FIGURES``. Higher levels write more of them:
 
-- ``B{brick_id}_{band}_{imgtype}.png`` — brick-level science/model/residual images
-- ``G{group_id}_B{brick_id}_{band}_{imgtype}.png`` — group-level cutouts
-- ``G{group_id}_B{brick_id}_summary.png`` — per-group model summary plot
+- ``PHOT_G{group_id}_B{brick_id}_summary.pdf`` — photometry summary of each group (``PLOT >= 1``)
+- ``MODEL_G{group_id}_B{brick_id}_summary.pdf`` — modelling summary of each group (``PLOT >= 2``)
+- ``B{brick_id}_images.pdf`` — brick images (``PLOT >= 2``)
+- ``G{group_id}_B{brick_id}_images*.pdf`` — group cutouts at each modelling stage (``PLOT >= 3``)
 
 Ancillary files
 ~~~~~~~~~~~~~~~
